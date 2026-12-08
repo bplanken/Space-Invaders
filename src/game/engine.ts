@@ -346,6 +346,7 @@ export class SpaceInvadersEngine {
     }
     this.sound.setMusicMode('STOPPED');
     this.sound.setUfoHumActive(false);
+    this.sound.stopGameOver();
   }
 
   public getPhase(): GamePhase {
@@ -366,6 +367,7 @@ export class SpaceInvadersEngine {
 
   public startNewGame(): void {
     this.sound.unlock();
+    this.sound.stopGameOver();
     this.score = 0;
     this.isNewHighScore = false;
     this.wave = 1;
@@ -390,21 +392,20 @@ export class SpaceInvadersEngine {
     this.spawnWave(1);
 
     this.phase = 'PLAYING';
-    this.sound.setMusicMode('PLAYING', true);
+    // All waves use dedicated custom MP3 soundtracks (odd waves: Hard Reset, even waves: Iron Vein)
+    this.sound.setMusicMode('STOPPED');
     this.emitHud();
   }
 
   public togglePause(): void {
     if (this.phase === 'PLAYING') {
       this.phase = 'PAUSED';
-      this.sound.setMusicMode('PAUSED');
       this.sound.setUfoHumActive(false);
       this.clearInputs();
       this.emitHud();
     } else if (this.phase === 'PAUSED') {
       this.sound.unlock();
       this.phase = 'PLAYING';
-      this.sound.setMusicMode('PLAYING');
       if (this.ufo.active) {
         this.sound.setUfoHumActive(true);
       }
@@ -682,7 +683,7 @@ export class SpaceInvadersEngine {
         this.player = this.createPlayer(1);
         this.player.invulnerableTimer = 1.25;
         this.phase = 'PLAYING';
-        this.sound.setMusicMode('PLAYING', true);
+        this.sound.setMusicMode('STOPPED');
         this.emitHud();
       }
       return;
@@ -1273,7 +1274,7 @@ export class SpaceInvadersEngine {
     }
 
     inv.alive = false;
-    this.sound.playInvaderExplosion();
+    this.sound.playInvaderExplosion(inv.spriteKind);
     this.addScore(inv.points);
     this.hitStopTimer = Math.max(this.hitStopTimer, 0.016);
     this.explosionFlashes.push({

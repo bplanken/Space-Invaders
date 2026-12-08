@@ -11,17 +11,8 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { SpritePreview } from './components/SpritePreview';
 import { SpaceInvadersEngine } from './game/engine';
 import { SoundEngine } from './game/soundEngine';
-import {
-  BOTTOM_ORANGE_FRAMES,
-  ELITE_ARMORED_FRAMES,
-  LOWER_PURPLE_FRAMES,
-  MID_GREEN_FRAMES,
-  SNIPER_CRIMSON_FRAMES,
-  TOP_PINK_FRAMES,
-} from './game/sprites';
 import { HudSnapshot, SHIP_TIERS, ShipTier } from './game/types';
 
 function formatCommaScore(val: number): string {
@@ -30,15 +21,24 @@ function formatCommaScore(val: number): string {
 }
 
 const ALL_TIERS: ShipTier[] = [1, 2, 3, 4, 5];
+const SPLASH_MUSIC_SRC = `${import.meta.env.BASE_URL}assets/aistudio/Rain_on_the_Hardline_36b85310.mp3`;
+const ODD_LEVEL_MUSIC_SRC = `${import.meta.env.BASE_URL}assets/aistudio/Hard_Reset_775f953c.mp3`;
+const EVEN_LEVEL_MUSIC_SRC = `${import.meta.env.BASE_URL}assets/aistudio/Iron_Vein_81fb5bdf.mp3`;
+const SPLASH_IMAGE_SRC = `${import.meta.env.BASE_URL}assets/aistudio/Gemini_Generated_Image_cv786lcv786lcv78_baaf59d2.jpeg`;
+const GAME_OVER_IMAGE_SRC = `${import.meta.env.BASE_URL}assets/aistudio/Screenshot_2026-12-08_220042_e2af8a68.png`;
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<SpaceInvadersEngine | null>(null);
   const soundRef = useRef<SoundEngine | null>(null);
+  const splashAudioRef = useRef<HTMLAudioElement | null>(null);
+  const oddLevelAudioRef = useRef<HTMLAudioElement | null>(null);
+  const evenLevelAudioRef = useRef<HTMLAudioElement | null>(null);
   const gameOverAtRef = useRef<number>(0);
 
   const [sfxMuted, setSfxMuted] = useState<boolean>(false);
   const [musicMuted, setMusicMuted] = useState<boolean>(false);
+  const [splashAudioBlocked, setSplashAudioBlocked] = useState<boolean>(false);
   const [hud, setHud] = useState<HudSnapshot>({
     phase: 'TITLE',
     score: 0,
@@ -79,6 +79,11 @@ export default function App() {
       if (document.hidden) {
         engine.clearInputs();
         engine.pauseIfPlaying();
+        splashAudioRef.current?.pause();
+        oddLevelAudioRef.current?.pause();
+        evenLevelAudioRef.current?.pause();
+      } else if (engine.getPhase() === 'TITLE' && !sound.isMusicMuted()) {
+        void splashAudioRef.current?.play().catch(() => {});
       }
     };
     const handleWindowBlur = () => {
@@ -101,10 +106,128 @@ export default function App() {
     };
   }, []);
 
+  // Dedicated splash-screen & odd/even level MP3 players
+  useEffect(() => {
+    const splashAudio = new Audio(SPLASH_MUSIC_SRC);
+    splashAudio.loop = true;
+    splashAudio.preload = 'auto';
+    splashAudio.volume = 0.65;
+    splashAudioRef.current = splashAudio;
+
+    const oddLevelAudio = new Audio(ODD_LEVEL_MUSIC_SRC);
+    oddLevelAudio.loop = true;
+    oddLevelAudio.preload = 'auto';
+    oddLevelAudio.volume = 0.65;
+    oddLevelAudioRef.current = oddLevelAudio;
+
+    const evenLevelAudio = new Audio(EVEN_LEVEL_MUSIC_SRC);
+    evenLevelAudio.loop = true;
+    evenLevelAudio.preload = 'auto';
+    evenLevelAudio.volume = 0.65;
+    evenLevelAudioRef.current = evenLevelAudio;
+
+    return () => {
+      splashAudio.pause();
+      splashAudio.src = '';
+      splashAudioRef.current = null;
+
+      oddLevelAudio.pause();
+      oddLevelAudio.src = '';
+      oddLevelAudioRef.current = null;
+
+      evenLevelAudio.pause();
+      evenLevelAudio.src = '';
+      evenLevelAudioRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const audio = splashAudioRef.current;
+    if (!audio) return;
+
+    if (hud.phase === 'TITLE' && !musicMuted) {
+      const playPromise = audio.play();
+      if (playPromise !== undefined) {
+        playPromise
+          .then(() => {
+            setSplashAudioBlocked(false);
+          })
+          .catch(() => {
+            setSplashAudioBlocked(true);
+          });
+      }
+    } else {
+      audio.pause();
+      if (hud.phase !== 'TITLE') {
+        audio.currentTime = 0;
+        setSplashAudioBlocked(false);
+      }
+    }
+  }, [hud.phase, musicMuted]);
+
+  useEffect(() => {
+    const oddAudio = oddLevelAudioRef.current;
+    const evenAudio = evenLevelAudioRef.current;
+    if (!oddAudio || !evenAudio) return;
+
+    const isOddWave = hud.wave % 2 === 1;
+    const activeAudio = isOddWave ? oddAudio : evenAudio;
+    const inactiveAudio = isOddWave ? evenAudio : oddAudio;
+
+    inactiveAudio.pause();
+    inactiveAudio.currentTime = 0;
+
+    if (hud.phase === 'PLAYING' && !musicMuted) {
+      void activeAudio.play().catch(() => {});
+    } else if (hud.phase === 'PAUSED') {
+      activeAudio.pause();
+    } else {
+      activeAudio.pause();
+      if (hud.phase !== 'PLAYING') {
+        activeAudio.currentTime = 0;
+      }
+    }
+  }, [hud.phase, hud.wave, musicMuted]);
+
+  const stopSplashAudio = useCallback(() => {
+    const audio = splashAudioRef.current;
+    if (!audio) return;
+    audio.pause();
+    audio.currentTime = 0;
+    setSplashAudioBlocked(false);
+  }, []);
+
+  const handlePlaySplashMusic = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const audio = splashAudioRef.current;
+    if (!audio) return;
+    audio
+      .play()
+      .then(() => {
+        setSplashAudioBlocked(false);
+      })
+      .catch(() => {
+        setSplashAudioBlocked(true);
+      });
+  }, []);
+
   const handleStartOrRestart = useCallback(() => {
+    stopSplashAudio();
+    const evenAudio = evenLevelAudioRef.current;
+    if (evenAudio) {
+      evenAudio.pause();
+      evenAudio.currentTime = 0;
+    }
+    const oddAudio = oddLevelAudioRef.current;
+    if (oddAudio) {
+      oddAudio.currentTime = 0;
+      if (!soundRef.current?.isMusicMuted()) {
+        void oddAudio.play().catch(() => {});
+      }
+    }
     soundRef.current?.unlock();
     engineRef.current?.startNewGame();
-  }, []);
+  }, [stopSplashAudio]);
 
   const handleTogglePause = useCallback(() => {
     soundRef.current?.unlock();
@@ -161,21 +284,18 @@ export default function App() {
 
       if (phase === 'TITLE') {
         if ((e.code === 'Enter' || e.code === 'Space') && !e.repeat) {
-          soundRef.current?.unlock();
-          engine.startNewGame();
+          handleStartOrRestart();
         }
         return;
       }
 
       if (phase === 'GAME_OVER') {
         if (e.code === 'Enter' && !e.repeat) {
-          soundRef.current?.unlock();
-          engine.startNewGame();
+          handleStartOrRestart();
           return;
         }
         if (e.code === 'Space' && !e.repeat && performance.now() - gameOverAtRef.current > 450) {
-          soundRef.current?.unlock();
-          engine.startNewGame();
+          handleStartOrRestart();
         }
         return;
       }
@@ -211,7 +331,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [handleToggleSfx, handleToggleMusic]);
+  }, [handleToggleSfx, handleToggleMusic, handleStartOrRestart]);
 
   const bindTouchHold = (control: 'left' | 'right' | 'fire') => ({
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -351,110 +471,48 @@ export default function App() {
             {/* Subtle CRT scanline + curved glass inner vignette */}
             <div className="pointer-events-none absolute inset-0 crt-scanlines crt-vignette rounded-[20px] sm:rounded-[26px]" />
 
-            {/* START / TITLE OVERLAY */}
+            {/* START / SPLASH SCREEN OVERLAY */}
             {hud.phase === 'TITLE' && (
               <div
                 onClick={handleStartOrRestart}
                 role="button"
                 tabIndex={0}
+                aria-label="Space Invaders Splash Screen — Press Enter or click to start"
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
                     handleStartOrRestart();
                   }
                 }}
-                className="absolute inset-0 flex flex-col items-center justify-center px-4 sm:px-6 text-center cursor-pointer bg-[#030712]/62 focus-visible:outline-none"
+                className="absolute inset-0 flex items-center justify-center overflow-hidden cursor-pointer bg-[#030712] focus-visible:outline-none"
               >
-                <h1 className="font-arcade glow-cyan text-2xl sm:text-5xl font-bold tracking-wider text-cyan-300 mt-5 sm:mt-6 mb-1.5">
-                  SPACE INVADERS
-                </h1>
+                {/* Ambient blurred backdrop fills top/bottom margins of 4:3 CRT seamlessly */}
+                <img
+                  src={SPLASH_IMAGE_SRC}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  className="pointer-events-none absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-40"
+                />
 
-                <p className="text-[11px] sm:text-sm text-fuchsia-200/90 mb-4 sm:mb-6">
-                  Cyberpunk &lsquo;22&rsquo; Fleet Defense · 5-Tier Ship Evolution
-                </p>
+                {/* Full uncropped Space Invaders splash screen artwork */}
+                <img
+                  src={SPLASH_IMAGE_SRC}
+                  alt="Space Invaders — Cyberpunk Fleet Defense Splash Screen"
+                  draggable={false}
+                  className="relative z-10 w-full h-full object-contain select-none"
+                />
 
-                {/* Alien Squadron & Elite Point Table */}
-                <div className="w-full max-w-[290px] sm:max-w-[360px] border-y border-cyan-500/25 py-2.5 sm:py-3.5 mb-4 sm:mb-6 space-y-1.5 sm:space-y-2 bg-[#040a18]/60">
-                  <div className="flex items-center justify-between px-3">
-                    <div className="w-10 flex justify-center">
-                      <SpritePreview
-                        matrix={ELITE_ARMORED_FRAMES[0]}
-                        color="#6cf9ff"
-                        pixelSize={1.9}
-                      />
-                    </div>
-                    <span className="font-mono-num text-[11px] sm:text-xs font-bold text-cyan-300 tracking-wide">
-                      = 60 PTS · ARMORED ELITE (10 HP)
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between px-3">
-                    <div className="w-10 flex justify-center">
-                      <SpritePreview
-                        matrix={SNIPER_CRIMSON_FRAMES[0]}
-                        color="#ff3878"
-                        pixelSize={1.95}
-                      />
-                    </div>
-                    <span className="font-mono-num text-[11px] sm:text-xs font-bold text-rose-400 tracking-wide">
-                      = 50 PTS · FORKED SNIPER (4 HP)
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between px-3">
-                    <div className="w-10 flex justify-center">
-                      <SpritePreview matrix={TOP_PINK_FRAMES[0]} color="#ff4cb2" pixelSize={1.95} />
-                    </div>
-                    <span className="font-mono-num text-[11px] sm:text-xs font-bold text-pink-400 tracking-wide">
-                      = 30 PTS · PINK SQUADRON (3 HP)
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between px-3">
-                    <div className="w-10 flex justify-center">
-                      <SpritePreview matrix={MID_GREEN_FRAMES[0]} color="#3bff9c" pixelSize={1.95} />
-                    </div>
-                    <span className="font-mono-num text-[11px] sm:text-xs font-bold text-emerald-300 tracking-wide">
-                      = 20 PTS · NEON RAIDER (3 HP)
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between px-3">
-                    <div className="w-10 flex justify-center">
-                      <SpritePreview
-                        matrix={LOWER_PURPLE_FRAMES[0]}
-                        color="#b36bff"
-                        pixelSize={1.95}
-                      />
-                    </div>
-                    <span className="font-mono-num text-[11px] sm:text-xs font-bold text-purple-300 tracking-wide">
-                      = 15 PTS · VOID DRONE (2 HP)
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between px-3">
-                    <div className="w-10 flex justify-center">
-                      <SpritePreview
-                        matrix={BOTTOM_ORANGE_FRAMES[0]}
-                        color="#ff9947"
-                        pixelSize={1.9}
-                      />
-                    </div>
-                    <span className="font-mono-num text-[11px] sm:text-xs font-bold text-amber-300 tracking-wide">
-                      = 10 PTS · VANGUARD (1 HP)
-                    </span>
-                  </div>
-                </div>
-
-                <div className="font-arcade glow-cyan text-xs sm:text-base font-bold tracking-wider text-cyan-200 animate-arcade-blink px-4 sm:px-5 py-2 sm:py-2.5 rounded-lg border border-cyan-400/60 bg-cyan-950/45">
-                  PRESS ENTER OR CLICK TO START
-                </div>
-
-                <p className="hidden sm:block mt-3.5 text-xs text-slate-300 max-w-[430px]">
-                  Every wave escalates in speed and deploys new alien formations. Catch{' '}
-                  <span className="font-arcade text-cyan-300">UPG</span> capsules to evolve your
-                  ship.
-                </p>
+                {splashAudioBlocked && !musicMuted && (
+                  <button
+                    type="button"
+                    onClick={handlePlaySplashMusic}
+                    className="absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-fuchsia-400/70 bg-[#050a18]/85 backdrop-blur-sm text-fuchsia-200 hover:border-fuchsia-300 hover:bg-fuchsia-950/75 font-mono-num text-[11px] font-bold tracking-wide shadow-[0_0_16px_rgba(232,121,249,0.3)] transition-colors cursor-pointer"
+                  >
+                    <Music className="w-3.5 h-3.5" />
+                    Enable Title Music
+                  </button>
+                )}
               </div>
             )}
 
@@ -506,50 +564,63 @@ export default function App() {
 
             {/* GAME OVER OVERLAY */}
             {hud.phase === 'GAME_OVER' && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#030712]/84 backdrop-blur-[2px] px-6 text-center">
-                <h2 className="font-arcade glow-rose text-2xl sm:text-5xl font-bold text-rose-500 tracking-wider mb-2 sm:mb-3">
-                  GAME OVER
-                </h2>
+              <div className="absolute inset-0 flex flex-col items-center justify-between bg-[#030712]/92 backdrop-blur-[2px] px-4 py-3 sm:px-6 sm:py-4 text-center overflow-hidden">
+                <div className="shrink-0">
+                  <h2 className="font-arcade glow-rose text-xl sm:text-3xl font-bold text-rose-500 tracking-wider">
+                    GAME OVER
+                  </h2>
+                  {hud.isNewHighScore && hud.score > 0 && (
+                    <p className="font-arcade glow-amber text-[11px] sm:text-xs text-amber-300 tracking-wider mt-1">
+                      NEW HIGH SCORE
+                    </p>
+                  )}
+                </div>
 
-                {hud.isNewHighScore && hud.score > 0 && (
-                  <p className="font-arcade glow-amber text-xs sm:text-sm text-amber-300 tracking-wider mb-3">
-                    NEW HIGH SCORE
-                  </p>
-                )}
+                <div className="flex-1 min-h-0 w-full flex items-center justify-center my-2 sm:my-3">
+                  <img
+                    src={GAME_OVER_IMAGE_SRC}
+                    alt="Game Over"
+                    draggable={false}
+                    className="max-h-full max-w-full object-contain rounded-lg border border-rose-500/60 shadow-[0_0_24px_rgba(244,63,94,0.3)] select-none"
+                  />
+                </div>
 
-                <div className="w-full max-w-[260px] sm:max-w-[290px] border-y border-slate-700/80 py-3 sm:py-4 my-2 space-y-2">
-                  <div className="flex items-center justify-between text-xs sm:text-sm">
-                    <span className="text-slate-400">Final Score</span>
-                    <span className="font-mono-num font-bold text-cyan-300 text-sm sm:text-base">
-                      {formatCommaScore(hud.score)}
-                    </span>
+                <div className="shrink-0 w-full max-w-[460px] flex flex-col items-center gap-2.5">
+                  <div className="w-full grid grid-cols-3 gap-2 border-y border-slate-700/80 py-2">
+                    <div className="flex flex-col items-center">
+                      <span className="text-[10px] sm:text-xs text-slate-400">Final Score</span>
+                      <span className="font-mono-num font-bold text-cyan-300 text-xs sm:text-sm">
+                        {formatCommaScore(hud.score)}
+                      </span>
+                    </div>
+                    <div className="flex flex-col items-center">
+                      <span className="text-[10px] sm:text-xs text-slate-400">High Score</span>
+                      <span className="font-mono-num font-bold text-amber-300 text-xs sm:text-sm">
+                        {formatCommaScore(hud.highScore)}
+                      </span>
+                    </div>
+                    <div className="flex flex-col items-center">
+                      <span className="text-[10px] sm:text-xs text-slate-400">Wave</span>
+                      <span className="font-mono-num font-bold text-emerald-400 text-xs sm:text-sm">
+                        {String(hud.wave).padStart(2, '0')}
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between text-xs sm:text-sm">
-                    <span className="text-slate-400">High Score</span>
-                    <span className="font-mono-num font-bold text-amber-300 text-sm sm:text-base">
-                      {formatCommaScore(hud.highScore)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-xs sm:text-sm">
-                    <span className="text-slate-400">Wave Reached</span>
-                    <span className="font-mono-num font-bold text-emerald-400 text-sm sm:text-base">
-                      {String(hud.wave).padStart(2, '0')}
+
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={handleStartOrRestart}
+                      className="inline-flex items-center gap-2 px-5 py-2 sm:px-6 sm:py-2.5 rounded-lg bg-cyan-400 text-slate-950 font-arcade font-bold text-xs sm:text-sm tracking-wider hover:bg-cyan-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      Play Again
+                    </button>
+                    <span className="hidden sm:inline text-xs text-slate-400">
+                      Press Enter to restart
                     </span>
                   </div>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={handleStartOrRestart}
-                  className="mt-4 inline-flex items-center gap-2 px-6 py-2.5 sm:py-3 rounded-lg bg-cyan-400 text-slate-950 font-arcade font-bold text-xs sm:text-sm tracking-wider hover:bg-cyan-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                  Play Again
-                </button>
-
-                <p className="hidden sm:block mt-3 text-xs text-slate-400">
-                  Press Enter to restart immediately
-                </p>
               </div>
             )}
           </div>

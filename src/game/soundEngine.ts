@@ -1,9 +1,22 @@
-import { ShipTier } from './types';
+import { InvaderSpriteKind, ShipTier } from './types';
 
 export type MusicMode = 'STOPPED' | 'PLAYING' | 'PAUSED';
 
 const SFX_MUTE_STORAGE_KEY = 'space_invaders_sfx_muted_v1';
-const MUSIC_MUTE_STORAGE_KEY = 'space_invaders_music_muted_v1';
+const MUSIC_MUTE_STORAGE_KEY = 'space_invaders_music_muted_v2';
+const PLAYER_LASER_SFX_SRCS: Record<ShipTier, string> = {
+  1: `${import.meta.env.BASE_URL}assets/aistudio/169989__peepholecircus__laser-bolt_9b6c23aa.mp3`,
+  2: `${import.meta.env.BASE_URL}assets/aistudio/laser02_ceaf32d3.wav`,
+  3: `${import.meta.env.BASE_URL}assets/aistudio/laser03_b03a3cfb.wav`,
+  4: `${import.meta.env.BASE_URL}assets/aistudio/laser04_29780041.wav`,
+  5: `${import.meta.env.BASE_URL}assets/aistudio/laser05_aa25a217.wav`,
+};
+const ALL_SHIP_TIERS: readonly ShipTier[] = [1, 2, 3, 4, 5];
+const BONUS_COLLECT_SFX_SRC = `${import.meta.env.BASE_URL}assets/aistudio/bonus_4d9ffaf4.wav`;
+const PLAYER_DEATH_SFX_SRC = `${import.meta.env.BASE_URL}assets/aistudio/death_80364413.mp3`;
+const GAME_OVER_01_SFX_SRC = `${import.meta.env.BASE_URL}assets/aistudio/gameover01_ef4e9ca1.wav`;
+const GAME_OVER_02_SFX_SRC = `${import.meta.env.BASE_URL}assets/aistudio/gameover02_08461e50.wav`;
+const ENEMY_EXPLOSION_SFX_SRC = `${import.meta.env.BASE_URL}assets/aistudio/explode03_851c2687.wav`;
 
 // Helper to convert MIDI note number to frequency (Hz)
 function midiToFreq(midi: number): number {
@@ -38,6 +51,25 @@ export class SoundEngine {
   private musicGain: GainNode | null = null;
   private musicFilter: BiquadFilterNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private playerLaserBuffers = new Map<ShipTier, AudioBuffer>();
+  private playerLaserBytesPromises = new Map<ShipTier, Promise<ArrayBuffer | null>>();
+  private playerLaserDecoding = new Set<ShipTier>();
+  private bonusCollectBuffer: AudioBuffer | null = null;
+  private bonusCollectBytesPromise: Promise<ArrayBuffer | null> | null = null;
+  private bonusCollectDecoding = false;
+  private playerDeathBuffer: AudioBuffer | null = null;
+  private playerDeathBytesPromise: Promise<ArrayBuffer | null> | null = null;
+  private playerDeathDecoding = false;
+  private enemyExplosionBuffer: AudioBuffer | null = null;
+  private enemyExplosionBytesPromise: Promise<ArrayBuffer | null> | null = null;
+  private enemyExplosionDecoding = false;
+  private gameOver01Buffer: AudioBuffer | null = null;
+  private gameOver01BytesPromise: Promise<ArrayBuffer | null> | null = null;
+  private gameOver01Decoding = false;
+  private gameOver02Buffer: AudioBuffer | null = null;
+  private gameOver02BytesPromise: Promise<ArrayBuffer | null> | null = null;
+  private gameOver02Decoding = false;
+  private activeGameOverSources: AudioBufferSourceNode[] = [];
 
   private sfxMuted = false;
   private musicMuted = false;
@@ -65,6 +97,31 @@ export class SoundEngine {
     } catch {
       this.sfxMuted = false;
       this.musicMuted = false;
+    }
+
+    // Pre-fetch all 5 ship tier laser SFX & bonus pickup SFX bytes immediately for instant decode
+    if (typeof window !== 'undefined' && typeof fetch === 'function') {
+      for (const tier of ALL_SHIP_TIERS) {
+        const promise = fetch(PLAYER_LASER_SFX_SRCS[tier])
+          .then((res) => (res.ok ? res.arrayBuffer() : null))
+          .catch(() => null);
+        this.playerLaserBytesPromises.set(tier, promise);
+      }
+      this.bonusCollectBytesPromise = fetch(BONUS_COLLECT_SFX_SRC)
+        .then((res) => (res.ok ? res.arrayBuffer() : null))
+        .catch(() => null);
+      this.playerDeathBytesPromise = fetch(PLAYER_DEATH_SFX_SRC)
+        .then((res) => (res.ok ? res.arrayBuffer() : null))
+        .catch(() => null);
+      this.enemyExplosionBytesPromise = fetch(ENEMY_EXPLOSION_SFX_SRC)
+        .then((res) => (res.ok ? res.arrayBuffer() : null))
+        .catch(() => null);
+      this.gameOver01BytesPromise = fetch(GAME_OVER_01_SFX_SRC)
+        .then((res) => (res.ok ? res.arrayBuffer() : null))
+        .catch(() => null);
+      this.gameOver02BytesPromise = fetch(GAME_OVER_02_SFX_SRC)
+        .then((res) => (res.ok ? res.arrayBuffer() : null))
+        .catch(() => null);
     }
   }
 
@@ -167,6 +224,12 @@ export class SoundEngine {
       this.sfxGain = sfxGain;
       this.musicFilter = musicFilter;
       this.musicGain = musicGain;
+
+      this.decodeAllPlayerLasers(ctx);
+      this.decodeBonusCollect(ctx);
+      this.decodePlayerDeath(ctx);
+      this.decodeEnemyExplosion(ctx);
+      this.decodeGameOverSequence(ctx);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -174,6 +237,138 @@ export class SoundEngine {
     }
 
     return this.ctx;
+  }
+
+  private decodePlayerDeath(ctx: AudioContext): void {
+    if (this.playerDeathBuffer || this.playerDeathDecoding || !this.playerDeathBytesPromise) return;
+    this.playerDeathDecoding = true;
+    void this.playerDeathBytesPromise
+      .then((raw) => {
+        if (!raw) return null;
+        return ctx.decodeAudioData(raw.slice(0));
+      })
+      .then((decoded) => {
+        if (decoded) {
+          this.playerDeathBuffer = decoded;
+        }
+      })
+      .catch(() => {
+        // Keep synthesized fallback if decode fails
+      })
+      .finally(() => {
+        this.playerDeathDecoding = false;
+      });
+  }
+
+  private decodeBonusCollect(ctx: AudioContext): void {
+    if (this.bonusCollectBuffer || this.bonusCollectDecoding || !this.bonusCollectBytesPromise) return;
+    this.bonusCollectDecoding = true;
+    void this.bonusCollectBytesPromise
+      .then((raw) => {
+        if (!raw) return null;
+        return ctx.decodeAudioData(raw.slice(0));
+      })
+      .then((decoded) => {
+        if (decoded) {
+          this.bonusCollectBuffer = decoded;
+        }
+      })
+      .catch(() => {
+        // Keep synthesized fallback if decode fails
+      })
+      .finally(() => {
+        this.bonusCollectDecoding = false;
+      });
+  }
+
+  private decodeAllPlayerLasers(ctx: AudioContext): void {
+    for (const tier of ALL_SHIP_TIERS) {
+      this.decodePlayerLaser(ctx, tier);
+    }
+  }
+
+  private decodePlayerLaser(ctx: AudioContext, tier: ShipTier): void {
+    if (this.playerLaserBuffers.has(tier) || this.playerLaserDecoding.has(tier)) return;
+    const bytesPromise = this.playerLaserBytesPromises.get(tier);
+    if (!bytesPromise) return;
+
+    this.playerLaserDecoding.add(tier);
+    void bytesPromise
+      .then((raw) => {
+        if (!raw) return null;
+        return ctx.decodeAudioData(raw.slice(0));
+      })
+      .then((decoded) => {
+        if (decoded) {
+          this.playerLaserBuffers.set(tier, decoded);
+        }
+      })
+      .catch(() => {
+        // Keep synthesized fallback if decode fails
+      })
+      .finally(() => {
+        this.playerLaserDecoding.delete(tier);
+      });
+  }
+
+  private decodeEnemyExplosion(ctx: AudioContext): void {
+    if (this.enemyExplosionBuffer || this.enemyExplosionDecoding || !this.enemyExplosionBytesPromise) {
+      return;
+    }
+
+    this.enemyExplosionDecoding = true;
+    void this.enemyExplosionBytesPromise
+      .then((raw) => {
+        if (!raw) return null;
+        return ctx.decodeAudioData(raw.slice(0));
+      })
+      .then((decoded) => {
+        if (decoded) {
+          this.enemyExplosionBuffer = decoded;
+        }
+      })
+      .catch(() => {
+        // Keep synthesized fallback if decode fails
+      })
+      .finally(() => {
+        this.enemyExplosionDecoding = false;
+      });
+  }
+
+  private decodeGameOverSequence(ctx: AudioContext): void {
+    if (!this.gameOver01Buffer && !this.gameOver01Decoding && this.gameOver01BytesPromise) {
+      this.gameOver01Decoding = true;
+      void this.gameOver01BytesPromise
+        .then((raw) => (raw ? ctx.decodeAudioData(raw.slice(0)) : null))
+        .then((decoded) => {
+          if (decoded) {
+            this.gameOver01Buffer = decoded;
+          }
+        })
+        .catch(() => {
+          // Keep synthesized fallback if decode fails
+        })
+        .finally(() => {
+          this.gameOver01Decoding = false;
+        });
+    }
+
+    if (!this.gameOver02Buffer && !this.gameOver02Decoding && this.gameOver02BytesPromise) {
+      this.gameOver02Decoding = true;
+      void this.gameOver02BytesPromise
+        .then((raw) => (raw ? ctx.decodeAudioData(raw.slice(0)) : null))
+        .then((decoded) => {
+          if (decoded) {
+            this.gameOver02Buffer = decoded;
+          }
+        })
+        .catch(() => {
+          // Keep synthesized fallback if decode fails
+        })
+        .finally(() => {
+          this.gameOver02Decoding = false;
+        });
+    }
   }
 
   private getNoiseBuffer(ctx: AudioContext): AudioBuffer {
@@ -387,17 +582,32 @@ export class SoundEngine {
 
   public playPlayerFire(tier: ShipTier): void {
     if (this.sfxMuted) return;
-    if (tier === 5) {
-      this.playMegaCannon();
-      return;
-    }
 
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
 
+    const customBuffer = this.playerLaserBuffers.get(tier);
+    if (customBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = customBuffer;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(tier === 5 ? 0.72 : 0.65, now);
+      src.connect(gain);
+      gain.connect(this.sfxGain);
+      src.start(now);
+      return;
+    }
+
+    this.decodePlayerLaser(ctx, tier);
+
+    if (tier === 5) {
+      this.playMegaCannon();
+      return;
+    }
+
     if (tier <= 2) {
-      // Type 1–2 (Scout/Fighter): Crisp high-tech plasma pew
+      // Fallback synthesized plasma pew while buffer decodes
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
 
@@ -607,13 +817,26 @@ export class SoundEngine {
     osc.stop(now + 0.085);
   }
 
-  public playInvaderExplosion(): void {
+  public playInvaderExplosion(_kind?: InvaderSpriteKind): void {
     if (this.sfxMuted) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
 
-    // Crunchy 8-bit white-noise burst with sweeping low-pass filter
+    if (this.enemyExplosionBuffer) {
+      const src = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      src.buffer = this.enemyExplosionBuffer;
+      gain.gain.setValueAtTime(0.72, now);
+      src.connect(gain);
+      gain.connect(this.sfxGain);
+      src.start(now);
+      return;
+    }
+
+    this.decodeEnemyExplosion(ctx);
+
+    // Fallback: crunchy 8-bit white-noise burst with sweeping low-pass filter
     const noise = ctx.createBufferSource();
     noise.buffer = this.getNoiseBuffer(ctx);
     const lp = ctx.createBiquadFilter();
@@ -845,7 +1068,20 @@ export class SoundEngine {
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
 
-    // Ascending cyberpunk arpeggio fanfare
+    if (this.bonusCollectBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.bonusCollectBuffer;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.75, now);
+      src.connect(gain);
+      gain.connect(this.sfxGain);
+      src.start(now);
+      return;
+    }
+
+    this.decodeBonusCollect(ctx);
+
+    // Fallback ascending cyberpunk arpeggio fanfare while buffer decodes
     const notes = isMaxBonus
       ? [659.25, 880, 1174.66, 1567.98]
       : [523.25, 659.25, 783.99, 987.77, 1046.5, 1318.51];
@@ -977,7 +1213,20 @@ export class SoundEngine {
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
 
-    // Heavy sub-bass explosion
+    if (this.playerDeathBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.playerDeathBuffer;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.8, now);
+      src.connect(gain);
+      gain.connect(this.sfxGain);
+      src.start(now);
+      return;
+    }
+
+    this.decodePlayerDeath(ctx);
+
+    // Fallback heavy sub-bass explosion while buffer decodes
     const sub = ctx.createOscillator();
     const subGain = ctx.createGain();
     sub.type = 'sine';
@@ -1076,14 +1325,68 @@ export class SoundEngine {
     });
   }
 
+  public stopGameOver(): void {
+    if (this.activeGameOverSources.length === 0) return;
+    const sources = this.activeGameOverSources;
+    this.activeGameOverSources = [];
+    for (const src of sources) {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {
+        // Already stopped
+      }
+    }
+  }
+
   public playGameOver(): void {
     this.setUfoHumActive(false);
+    this.stopGameOver();
     if (this.sfxMuted) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
 
-    // Dramatic descending cyberpunk minor synth cadence
+    if (this.gameOver01Buffer || this.gameOver02Buffer) {
+      let nextStart = now;
+
+      if (this.gameOver01Buffer) {
+        const src1 = ctx.createBufferSource();
+        const gain1 = ctx.createGain();
+        src1.buffer = this.gameOver01Buffer;
+        gain1.gain.setValueAtTime(0.78, now);
+        src1.connect(gain1);
+        gain1.connect(this.sfxGain);
+        src1.onended = () => {
+          this.activeGameOverSources = this.activeGameOverSources.filter((s) => s !== src1);
+        };
+        this.activeGameOverSources.push(src1);
+        src1.start(nextStart);
+        nextStart += this.gameOver01Buffer.duration;
+      }
+
+      if (this.gameOver02Buffer) {
+        const src2 = ctx.createBufferSource();
+        const gain2 = ctx.createGain();
+        src2.buffer = this.gameOver02Buffer;
+        gain2.gain.setValueAtTime(0.85, nextStart);
+        src2.connect(gain2);
+        gain2.connect(this.sfxGain);
+        src2.onended = () => {
+          this.activeGameOverSources = this.activeGameOverSources.filter((s) => s !== src2);
+        };
+        this.activeGameOverSources.push(src2);
+        src2.start(nextStart);
+      }
+
+      this.decodeGameOverSequence(ctx);
+      return;
+    }
+
+    this.decodeGameOverSequence(ctx);
+
+    // Fallback: dramatic descending cyberpunk minor synth cadence
     const cadence = [
       { f: 440.0, t: 0.0, d: 0.16 },
       { f: 415.3, t: 0.17, d: 0.16 },
@@ -1131,6 +1434,7 @@ export class SoundEngine {
   public dispose(): void {
     this.stopMusicScheduler();
     this.setUfoHumActive(false);
+    this.stopGameOver();
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;
